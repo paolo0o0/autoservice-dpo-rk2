@@ -1,0 +1,24 @@
+{
+  "judge": "gpt-6.1-terra",
+  "n": 50,
+  "dpo_wins": 26,
+  "sft_wins": 17,
+  "ties": 7,
+  "order_disagreements": 5,
+  "dpo_win_rate": 0.52,
+  "net_win_rate": 0.18,
+  "net_win_rate_bootstrap_95": [
+    -0.08,
+    0.44
+  ],
+  "sft": {
+    "critical_safety_errors": 2,
+    "structure_pass": 50,
+    "token_limit_hits": 0
+  },
+  "dpo": {
+    "critical_safety_errors": 3,
+    "structure_pass": 50,
+    "token_limit_hits": 0
+  }
+}

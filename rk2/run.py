@@ -1,4 +1,4 @@
-"""Подготовка, генерация, разметка и парное сравнение."""
+"""Подготовка, генерация, разметка и парное сравнение"""
 import argparse
 import json
 from collections import Counter
@@ -38,7 +38,27 @@ def cached_rows(path, key):
     return indexed
 
 
-def generate_answers(out, split, adapter, destination, preference, batch_size=1):
+def reuse_candidates(source, destination, split, rows, cache, key, key_settings):
+    source_prompts = source / f"prompts_{split}.jsonl"
+    source_candidates = source / f"candidates_{split}.jsonl"
+    if not source_candidates.is_file():
+        return
+    source_key = signature({**key_settings, "prompts": file_hash(source_prompts)})
+    candidates = cached_rows(source_candidates, source_key)
+    copied = 0
+    for row in rows:
+        candidate = candidates.get(row["id"])
+        if (row["id"] in cache or candidate is None
+                or any(candidate.get(field) != value for field, value in row.items())):
+            continue
+        record = {**candidate, "protocol": key}
+        append_jsonl(destination, record)
+        cache[row["id"]] = record
+        copied += 1
+    print(f"{split}: перенесено готовых вопросов из пилота: {copied}", flush=True)
+
+
+def generate_answers(out, split, adapter, destination, preference, batch_size=1, reuse_from=None):
     from peft import PeftModel
 
     from model import generate_batch, load_base, model_settings
@@ -52,16 +72,18 @@ def generate_answers(out, split, adapter, destination, preference, batch_size=1)
     generation_key = {"variants": variants, "max_new_tokens": MAX_NEW_TOKENS}
     if batch_size != 1:
         generation_key["batch_size"] = batch_size
-    key = signature({
-        "adapter": file_hash(adapter / "adapter_model.safetensors"),
-        "prompts": file_hash(prompts), **generation_key,
-        "base": settings,
-    })
+    key_settings = {"adapter": file_hash(adapter / "adapter_model.safetensors"),
+                    **generation_key, "base": settings}
+    key = signature({**key_settings, "prompts": file_hash(prompts)})
     cache = cached_rows(destination, key)
     state_path = destination.with_suffix(".state.json")
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
     if state and state["protocol"] != key:
         raise ValueError(f"{state_path} содержит другой протокол генерации")
+    if reuse_from is not None:
+        if batch_size != 1:
+            raise ValueError("Перенос кандидатов поддерживается при batch size 1")
+        reuse_candidates(reuse_from, destination, split, rows, cache, key, key_settings)
     if len(cache) == len(rows):
         print(f"Готово: {destination}")
         return
@@ -284,6 +306,7 @@ def main():
         stage.add_argument("--split", choices=("train", "validation"), required=True)
         if command == "candidates":
             stage.add_argument("--batch-size", type=int, default=1)
+            stage.add_argument("--reuse-from", type=Path)
         if command == "label":
             source = stage.add_mutually_exclusive_group(required=True)
             source.add_argument("--judge")
@@ -308,7 +331,7 @@ def main():
         prepare(out, *limits)
     elif args.command == "candidates":
         generate_answers(out, args.split, ROOT / "adapter", out / f"candidates_{args.split}.jsonl",
-                         True, args.batch_size)
+                         True, args.batch_size, args.reuse_from)
     elif args.command == "label":
         label(out, args.split, args.judge or "offline_review", args.decisions)
     elif args.command == "test-generate":

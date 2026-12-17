@@ -1,4 +1,4 @@
-"""Загрузка Qwen из РК1 для CUDA, MPS или CPU."""
+"""Загрузка Qwen из РК1 для CPU"""
 import json
 import os
 from pathlib import Path

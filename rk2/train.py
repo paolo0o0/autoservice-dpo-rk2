@@ -1,4 +1,4 @@
-"""DPO с адаптером SFT в качестве начальной политики и reference."""
+"""DPO с адаптером SFT в качестве начальной политики и reference"""
 import argparse
 import csv
 import math
@@ -7,6 +7,14 @@ from pathlib import Path
 
 from model import load_base, model_settings
 from protocol import MAX_LENGTH, ROOT, SEED, file_hash, question_splits, write_json
+
+
+def has_invalid_metrics(history, skipped_steps):
+    return any(
+        not math.isfinite(value)
+        and not (key == "grad_norm" and value == math.inf and row.get("step") in skipped_steps)
+        for row in history for key, value in row.items() if isinstance(value, float)
+    )
 
 
 def plot_logs(history, output):
@@ -43,7 +51,7 @@ def run(args):
     import torch
     from datasets import load_dataset
     from peft import PeftModel, prepare_model_for_kbit_training
-    from transformers import set_seed
+    from transformers import TrainerCallback, set_seed
     from trl import DPOConfig, DPOTrainer
 
     if args.output.exists() and any(args.output.iterdir()):
@@ -111,6 +119,15 @@ def run(args):
         model=model, args=config, processing_class=tokenizer,
         train_dataset=filtered["train"], eval_dataset=filtered["validation"],
     )
+    skipped_steps = set()
+
+    class TrackOverflow(TrainerCallback):
+        def on_step_end(self, args, state, control, **kwargs):
+            if trainer.accelerator.optimizer_step_was_skipped:
+                skipped_steps.add(state.global_step)
+
+    if cuda:
+        trainer.add_callback(TrackOverflow())
     if any(param.requires_grad for name, param in model.named_parameters() if ".reference." in name):
         raise RuntimeError("Reference-адаптер оказался доступен для обучения")
     if cuda:
@@ -121,13 +138,14 @@ def run(args):
     validation = trainer.evaluate()
     history = trainer.state.log_history
     write_json(args.output / "training_log.json", history)
-    if any(not math.isfinite(value) for row in history for value in row.values() if isinstance(value, float)):
+    if has_invalid_metrics(history, skipped_steps) or len(skipped_steps) == trainer.state.global_step:
         raise RuntimeError("В логах DPO появились NaN или Inf. Финальный адаптер не сохранён")
     trainer.model.save_pretrained(args.output / "adapter", selected_adapters=["default"], safe_serialization=True)
     tokenizer.save_pretrained(args.output / "adapter")
     write_json(args.output / "result.json", {
         "beta": args.beta, "learning_rate": args.lr, "seed": SEED, "config": config.to_dict(),
         "max_steps": args.max_steps, "validation": validation,
+        "skipped_optimizer_steps": sorted(skipped_steps),
         "best_checkpoint": trainer.state.best_model_checkpoint, "duration_seconds": elapsed,
         "base_model": settings,
         "cuda_device": torch.cuda.get_device_name() if cuda else None,
